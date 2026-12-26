@@ -1,237 +1,231 @@
------------------FILES------------------------------
-local BASE = "https://craftcontrol.skynetcloud.ca/modules/"
-local module_files = {
-	["1"] = "player.lua",
-	["2"] = "energy.lua",
-	["3"] = "fluid.lua",
-	["4"] = "redstone.lua",
-	["5"] = "rednet.lua",
-	["6"] = "reactor.lua",
+-- CraftControl installer for advanced computers.
+local HOST = "craftcontrol.ca"
+local ROOT = "https://" .. HOST
+local modules = {
+    {name = "Player Tracking",   file = "player.lua",   hint = "Track visitors"},
+    {name = "Energy Monitor",    file = "energy.lua",   hint = "Check batteries"},
+    {name = "Fluid Monitor",     file = "fluid.lua",    hint = "Read tank levels"},
+    {name = "Redstone Controls", file = "redstone.lua", hint = "Switch outputs"},
+    {name = "Rednet Gateway",    file = "rednet.lua",   hint = "Relay commands"},
+    {name = "Reactor Control",   file = "reactor.lua",  hint = "Manage a reactor"},
 }
----------------------------------------------
-term.clear()
-local token = ''
-local module_name = ''
-local username = ''
-local type = ''
+local token, module_name, username, choice
 local updating = false
-local user = ''
+local width, height = term.getSize()
+local accent, muted = colors.cyan, colors.lightGray
 
--- downloads a file hosted on the CraftControl site
-local function download(path, filename)
-    local site = http.get(BASE..path)
-    if not site then
-        error("Unable to download "..path.." from craftcontrol.skynetcloud.ca")
+local function draw(x, y, text, fg, bg)
+    term.setBackgroundColor(bg or colors.black)
+    term.setTextColor(fg or colors.white)
+    term.setCursorPos(x, y)
+    term.write(text:sub(1, width - x + 1))
+end
+
+local function center(y, text, fg, bg)
+    draw(math.max(1, math.floor((width - #text) / 2) + 1), y, text, fg, bg)
+end
+
+local function status(text, color)
+    draw(1, 16, string.rep(" ", width))
+    center(16, text, color or muted)
+end
+
+local function screen(step, title)
+    term.setBackgroundColor(colors.black)
+    term.clear()
+    local stage = updating and "UPDATE" or ("STEP " .. step .. " / 4")
+    draw(1, 1, string.rep(" ", width), nil, colors.gray)
+    draw(3, 1, "Craft", colors.white, colors.gray)
+    draw(8, 1, "Control", accent, colors.gray)
+    draw(width - #stage - 1, 1, stage, muted, colors.gray)
+    for n = 1, 4 do
+        local size = math.floor((width - 7) / 4)
+        draw(3 + (n - 1) * (size + 1), 2, string.rep(" ", size), nil,
+            n <= step and accent or colors.gray)
     end
-    local content = site.readAll()
-    site.close()
-    local file = fs.open(filename, "w")
+    draw(1, height, string.rep(" ", width), nil, colors.gray)
+    center(height, HOST, muted, colors.gray)
+    center(4, title)
+end
+
+local function prompt(y, label)
+    draw(3, y, label, accent)
+    term.setCursorPos(#label + 4, y)
+    term.setTextColor(colors.white)
+    return read():gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+-- BEGIN shared transport
+local ccHeaders = {["User-Agent"]="CraftControl/1.0"}
+local function ccPost(url, body)
+    local mc = (_HOST or ""):match("Minecraft (%d+%.%d+%.%d+)")
+    if mc then body = body .. "&minecraft=" .. mc end
+    return http.post(url, body, ccHeaders)
+end
+-- END shared transport
+
+local function download(path)
+    local response, _, failed = http.get(ROOT .. "/modules/" .. path, ccHeaders)
+    if not response then
+        if failed then failed.close() end
+        return nil
+    end
+    local ok, content = pcall(response.readAll)
+    response.close()
+    if not ok and content == "Terminated" then error(content, 0) end
+    if ok and content and content:find("%S") and not content:match("^%s*<") and (loadstring or load)(content) then
+        return content
+    end
+end
+
+local function save(path, content)
+    local file = assert(fs.open(path, "w"))
     file.write(content)
     file.close()
 end
 
-function draw_text_term(x, y, text, text_color, bg_color)
-    term.setTextColor(text_color)
-    term.setBackgroundColor(bg_color)
-    term.setCursorPos(x,y)
-    write(text)
-end
-
-function draw_line_term(x, y, length, color)
-    term.setBackgroundColor(color)
-    term.setCursorPos(x,y)
-    term.write(string.rep(" ", length))
-end
-
-function bars()
-	draw_line_term(1, 1, 51, colors.lime)
-	draw_line_term(1, 19, 51, colors.lime)
-	draw_text_term(12, 1, 'CraftControl Module Installer', colors.gray, colors.lime)
-	draw_text_term(13, 19, 'craftcontrol.skynetcloud.ca', colors.gray, colors.lime)
-end
-
--- saves current token variable to local text file
-function save_config()
-    sw = fs.open("config.txt", "w")   
-    sw.writeLine(token)
-	sw.writeLine(module_name)
-	sw.writeLine(username)
-	sw.writeLine(type)
-    sw.close()
-end
-
-function load_config()
-    sr = fs.open("config.txt", "r")
-    token = sr.readLine()
-	module_name = sr.readLine()
-	username = sr.readLine()
-	type = sr.readLine()
-    sr.close()
-end
-
-function launch_module()
-    shell.run("CN_module")
+local function save_config()
+    local file = assert(fs.open("config.txt", "w"))
+    file.writeLine(token)
+    file.writeLine(module_name)
+    file.writeLine(username)
+    file.writeLine(choice)
+    file.close()
 end
 
 function install_module()
-	term.clear()
-	bars()
-	draw_text_term(1, 3, 'successfully linked', colors.lime, colors.black)
-	sleep(0.5)
-	draw_text_term(1, 4, 'installing...', colors.white, colors.black)
-	sleep(0.5)
-	
-	draw_text_term(1, 5, 'removing old versions', colors.white, colors.black)
-	if fs.exists("CN_module") then
-	    fs.delete("CN_module")
-	end
-	sleep(0.5)
-	
-	draw_text_term(1, 6, 'downloading module', colors.white, colors.black)
-	term.setCursorPos(1,7)
-	term.setTextColor(colors.white)
-    download(module_files[type], "CN_module")
-	draw_text_term(1, 7, 'saved as CN_module', colors.white, colors.black)
-    
-    sleep(0.5)
-  
-    draw_text_term(1, 9, 'create startup file', colors.white, colors.black)
-	term.setCursorPos(1,10)
-	term.setTextColor(colors.white)
-    if fs.exists("startup") then
-        fs.delete("startup")
+    screen(4, updating and "Update module" or "Install module")
+    local module = modules[tonumber(choice)]
+    if not module then
+        status("Unknown module in config.txt", colors.red)
+        return
     end
-    download("startup.lua", "startup")
-	draw_text_term(1, 10, 'saved as startup', colors.white, colors.black)
-    sleep(1)
-  
-    draw_text_term(1, 13, 'Setup Complete', colors.lime, colors.black)
-
-    draw_text_term(1, 14, 'press enter to continue', colors.lightGray, colors.black)
-
-    if updating then
-
-    else
-        input = read()
+    center(6, module.name, accent)
+    -- Keep the current files in place until both downloads have succeeded.
+    draw(4, 8, "1   Download module", muted)
+    local program = download(module.file)
+    if program then
+        draw(4, 8, "+   Module downloaded", colors.lime)
+        draw(4, 10, "2   Download startup script", muted)
     end
-
-    launch_module()
+    local startup = program and download("startup.lua")
+    if not startup then
+        center(13, "Download failed", colors.red)
+        center(14, "Check HTTP access and run the installer again.", muted)
+        term.setCursorPos(1, 17)
+        return
+    end
+    draw(4, 10, "+   Startup script downloaded", colors.lime)
+    save("CN_module", program)
+    save("startup", startup)
+    draw(4, 12, "+   Files saved", colors.lime)
+    center(14, updating and "Update complete" or "Setup complete", accent)
+    if not updating then
+        status("Press Enter to launch")
+        term.setCursorPos(3, 17)
+        read()
+    end
+    term.setTextColor(colors.white)
+    shell.run("CN_module")
 end
 
 local function urlencode(str)
 	return (string.gsub(str, "([^%w%-%._~])", function(c) return string.format("%%%02X", string.byte(c)) end))
 end
 
--- Device-pairing login: the computer shows a short code, the player enters it on the website
--- while logged in. No username or password is ever typed (or sent) in-game.
-function login()
-	term.clear()
-	bars()
-
-	local response = http.post(
-		"https://craftcontrol.skynetcloud.ca/code/pair_start.php",
-		"id="..os.getComputerID().."&name="..urlencode(module_name).."&module_type="..type)
-	local body = response and response.readAll() or ''
-	local status, user_code, device_code = string.match(body, "^(%a+)\n(%w+)\n(%x+)$")
-
-	if status ~= 'ok' then
-		draw_text_term(1, 3, 'Could not reach craftcontrol.skynetcloud.ca', colors.red, colors.black)
-		sleep(3)
-		return login()
-	end
-
-	draw_text_term(1, 3, 'Link this module to your account:', colors.lime, colors.black)
-	draw_text_term(1, 5, '1. Log in at craftcontrol.skynetcloud.ca', colors.white, colors.black)
-	draw_text_term(1, 6, '2. Open "Link a module"', colors.white, colors.black)
-	draw_text_term(1, 7, '3. Enter this code:', colors.white, colors.black)
-	draw_text_term(4, 9, string.sub(user_code, 1, 4).."-"..string.sub(user_code, 5), colors.yellow, colors.black)
-	draw_text_term(1, 12, 'Waiting for you... (code expires in 10 min)', colors.lightGray, colors.black)
-
-	while true do
-		sleep(3)
-		local poll = http.post("https://craftcontrol.skynetcloud.ca/code/pair_poll.php", "device_code="..device_code)
-		local reply = poll and poll.readAll() or ''
-		local ok, new_token, owner = string.match(reply, "^(ok)\n(%x+)\n([%w_%-]+)$")
-		if ok then
-			token = new_token
-			username = owner
-			save_config()
-			return install_module()
-		elseif reply == 'expired' or reply == 'error' then
-			draw_text_term(1, 14, 'Code expired. Restarting...', colors.red, colors.black)
-			sleep(2)
-			return login()
-		end
-	end
-end
-function name()
-	term.clear()
-	bars()
-	
-	draw_text_term(1, 3, 'Give this module a unique name:', colors.lime, colors.black)
-	term.setCursorPos(2,4)
-	term.setTextColor(colors.white)
-	module_name = read()
-	login()
+-- Close each response before the next poll, including HTTP error responses.
+local function pairing_post(url, data)
+    local response, _, failed = ccPost(url, data)
+    if not response then
+        if failed then failed.close() end
+        return ''
+    end
+    local ok, body = pcall(response.readAll)
+    response.close()
+    if not ok and body == 'Terminated' then error(body, 0) end
+    return ok and body or ''
 end
 
-function player_tracker()
-	
-	-- code to check that openperipheral sensor is present. give relavent error
-	
-	type = '1'
-	name()
+local function pair()
+    screen(3, "Link your computer")
+    center(6, "Connecting...", muted)
+    local body = pairing_post(ROOT .. "/code/pair_start.php",
+        "id=" .. os.getComputerID() .. "&name=" .. urlencode(module_name) .. "&module_type=" .. choice)
+    local userCode, deviceCode = body:match("^ok\n(%w+)\n(%x+)$")
+    if not userCode or #userCode ~= 8 or #deviceCode ~= 64 then
+        status("Could not get a code. Retrying in 3s.", colors.orange)
+        sleep(3)
+        return pair()
+    end
+
+    center(6, "Sign in at " .. HOST, muted)
+    center(7, 'Open "Link a module" and enter this code:', muted)
+    local code = userCode:sub(1, 4) .. "-" .. userCode:sub(5)
+    center(9,  "                   ", nil, colors.gray)
+    center(10, "     " .. code .. "     ", colors.yellow, colors.gray)
+    center(11, "                   ", nil, colors.gray)
+    center(13, "Code expires in 10 minutes", muted)
+    status("Waiting for approval...", accent)
+
+    while true do
+        sleep(3)
+        local reply = pairing_post(ROOT .. "/code/pair_poll.php", "device_code=" .. deviceCode)
+        local key, owner = reply:match("^ok\n(%x+)\n([%w_%-]+)$")
+        if key then
+            token, username = key, owner
+            save_config()
+            return install_module()
+        elseif reply == "expired" or reply == "error" then
+            status("Requesting a fresh code...", colors.orange)
+            sleep(2)
+            return pair()
+        elseif reply == "pending" then
+            status("Waiting for approval...", accent)
+        else
+            status("Connection interrupted. Retrying...", colors.orange)
+        end
+    end
 end
 
-function choose_module(input) 
-	if input == '1' then
-		player_tracker()
-	elseif input == '2' then
-		type = '2'
-		name()
-	elseif input == '3' then
-		type = '3'
-		name()
-	elseif input == '4' then
-		type = '4'
-		name()
-	elseif input == '5' then
-		type = '5'
-		name()
-	elseif input == '6' then
-		type = '6'
-		name()
-	end
+local function name_module()
+    local module = modules[tonumber(choice)]
+    local retry = false
+    while true do
+        screen(2, "Name your module")
+        center(6, module.name, accent)
+        center(8, "Use a name you will spot on the dashboard.", muted)
+        center(9, "Example: Main base - " .. module.name, muted)
+        if retry then status("Use 1 to 100 characters. Try again.", colors.orange) end
+        module_name = prompt(12, "Name >")
+        if #module_name >= 1 and #module_name <= 100 then return pair() end
+        retry = true
+    end
 end
 
-function install_select()
-	term.clear()
-	bars()
-	draw_text_term(15, 3, 'Welcome to CraftControl!', colors.lime, colors.black)
-	draw_text_term(1, 5, 'What module would you like to install?', colors.white, colors.black)
-	
-	draw_text_term(2, 7, '1. Player Tracking', colors.white, colors.black)
-	draw_text_term(2, 8, '2. Energy Monitor', colors.white, colors.black)
-	draw_text_term(2, 9, '3. Fluid Monitor', colors.white, colors.black)
-	draw_text_term(2, 10, '4. Redstone Controls', colors.white, colors.black)
-	draw_text_term(2, 11, '5. Rednet Gateway', colors.white, colors.black)
-	draw_text_term(2, 12, '6. Reactor Control', colors.white, colors.black)
-	draw_text_term(1, 14, 'Enter number:', colors.white, colors.black)
-	term.setCursorPos(1,15)
-	term.setTextColor(colors.white)
-	input = read()
-	
-	choose_module(input)
-end
-
-function start()
-    term.clear()
+local function start()
     if fs.exists("config.txt") then
-        load_config()
+        local file = assert(fs.open("config.txt", "r"))
+        token = file.readLine()
+        module_name = file.readLine()
+        username = file.readLine()
+        choice = file.readLine()
+        file.close()
         updating = true
-        install_module()
-    else
-        install_select()
+        return install_module()
+    end
+
+    screen(1, "Choose a module")
+    for i, module in ipairs(modules) do
+        draw(3, i + 5, " " .. i .. " ", colors.black, accent)
+        draw(8, i + 5, module.name)
+        draw(30, i + 5, module.hint, muted)
+    end
+    while true do
+        term.setCursorPos(1, 14)
+        term.clearLine()
+        choice = prompt(14, "Module number >")
+        if choice:match("^[1-6]$") then return name_module() end
+        status("Choose a module number from 1 to 6.", colors.orange)
     end
 end
 
